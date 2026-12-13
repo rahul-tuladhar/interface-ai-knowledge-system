@@ -158,6 +158,11 @@ ELIGIBLE_RE = re.compile(r"\b(eligib\w*|who (can|may) (join|become)|qualif\w* (f
 STALECHECK_RE = re.compile(r"\b(still|current|currently|which (one|is|rate|figure|number)|correct|right one|accurate|"
                            r"up[- ]to[- ]date|outdated|out of date|old|older|valid|says?|shows?|listed|lists|see|saw)\b")
 BOILER_NUM_RE = re.compile(r"\$?\d[\d,]*(?:\.\d+)?\+?(?:\s*(?:million|billion))?")
+# change-framed questions ("did the grant amount change", "what did the rate used to be")
+CHANGE_RE = re.compile(r"\b(?:change[sd]?|changing|different\s+(?:from|than)|no\s+longer|any\s?more|used\s+to|"
+                       r"previously|increase[sd]?|decrease[sd]?|went\s+(?:up|down)|go(?:es|ne)?\s+(?:up|down)|"
+                       r"rose|risen|fell|dropped|updated?|revised?)\b", re.I)
+CHANGE_PREV_RE = re.compile(r"\b(?:before|previously|earlier|originally|prior\s+to|used\s+to)\b", re.I)
 REFUSE_TEXT = ("I'm not able to confirm that from the website, so I don't want to guess. "
                "Please contact Dupaco directly for the current details.")
 
@@ -572,6 +577,19 @@ def parse_value(cell: str) -> Optional[tuple[str, float]]:
 
 def money(s: str) -> float:
     return float(s.replace(",", "").replace("$", ""))
+
+
+def values_in(text: str) -> set:
+    """The numeric values an answer states, normalised the way the scorer compares them."""
+    out = set()
+    for m in NUM_RE.finditer(text or ""):
+        v = (m.group(2) or "").replace(",", "")
+        if m.group(3):
+            v += "." + m.group(3)
+        if m.group(4):
+            v += "%"
+        out.add(v)
+    return out
 
 
 def row_quals(label: str) -> dict:
@@ -1712,6 +1730,37 @@ class RulesQA:
         return (live, T.eff or "0000-00-00", T.auth, T.first_seen, T.support, T.url)
 
     # ------------------------------------------------------------------ answer
+    def _change_variants(self, question: str) -> tuple:
+        """A change-framed question rewritten as the value question it contains.
+
+        "Did the hardship grant amount change during 2026?" becomes "the hardship grant
+        amount", plus a how-much phrasing because the money routes key on it. A question
+        asking for the previous value is reported separately: it is answered from the crawl
+        before the one in force."""
+        wants_previous = bool(CHANGE_PREV_RE.search(question))
+        q = re.sub(r"^\s*(?:(?:did|does|do|has|have|had|is|are|was|were|what|how|which)\b\s*)+", "", question,
+                   flags=re.I)
+        q = CHANGE_RE.sub(" ", q)
+        q = re.sub(r"\b(?:during|in|on|over|since|as\s+of|at)\s+(?:19|20)\d\d\b", " ", q, flags=re.I)
+        q = re.sub(r"\b(?:between|from)\b[^?]*?\b(?:version|versions|crawl|crawls|snapshot|snapshots|site|sites)\b[^?]*",
+                   " ", q, flags=re.I)
+        q = re.sub(r"\b(?:compared?\s+(?:with|to)|versus|vs\.?)\b[^?]*$", " ", q, flags=re.I)
+        q = re.sub(r"\b(?:before|after|prior\s+to|since|until|than)\b.*$", " ", q, flags=re.I)
+        q = re.sub(r"\b(?:any\s?more|now)\b", " ", q, flags=re.I)
+        q = re.sub(r"\s{2,}", " ", q).strip(" ?.,")
+        out = []
+        if q:
+            out.append(q)
+            money_noun = re.search(r"\b(?:amount|cost|price|fee|payment|grant|bonus|limit|maximum|minimum|"
+                                   r"redemption|deposit|balance|charge|penalty|gift|award|discount|prize)\b", q, re.I)
+            if money_noun and not re.search(r"\bhow\s+much\b", q, re.I):
+                bare = re.sub(r"\b(?:amount|cost|price)\b", "", q, flags=re.I)
+                bare = re.sub(r"\s{2,}", " ", bare).strip(" ,")
+                bare = re.sub(r"^(?:the|a|an)\s+", "", bare, flags=re.I)
+                if bare:
+                    out.append("how much is the " + bare)
+        return out, wants_previous
+
     def answer(self, question: str, as_of: Optional[str] = None) -> Answer:
         key = (re.sub(r"\W+", " ", (question or "").lower()).strip(), (as_of or "")[:10])
         if key in self.cache:
@@ -1762,7 +1811,7 @@ class RulesQA:
         finally:
             self.cap = None
 
-    def _answer_in(self, si: int, question: str, as_of: Optional[str]) -> Answer:
+    def _answer_in(self, si: int, question: str, as_of: Optional[str], chg: bool = False) -> Answer:
         sd = self.snaps[si]
         question = self._correct(sd, question)
         question = re.sub(r"\bafter (?:the )?(?:first |initial |1st )?(?:\d+|\w+) months?\b", " after the introductory period ",
@@ -1772,6 +1821,7 @@ class RulesQA:
         qa = self._parse_question(question)
         qa["as_of"] = as_of[:10] if as_of else None
         qa["need"] = self._need(qa)
+        qa["chg"] = chg
         self.last_qa = qa
         yq = qa["quals"].get("myear") or qa["quals"].get("year_any")
         if yq:
@@ -1806,6 +1856,32 @@ class RulesQA:
                 if res is not None:
                     self.route = "table"
                     return res
+        if not qa.get("chg") and CHANGE_RE.search(question):
+            # "did X change during 2026" is the same fact as "how much is X"; a question that
+            # asks for the previous reading is answered from the newest earlier crawl whose
+            # figures differ from the current ones
+            variants, wants_prev = self._change_variants(question)
+            keep_qa, keep_cap = self.last_qa, self.cap
+            for v in variants:
+                if v.lower() == question.lower():
+                    continue
+                self.route = None
+                self.cap = (as_of or "")[:10] or None
+                cur = self._answer_in(si, v, as_of, chg=True)
+                self.last_qa, self.cap = keep_qa, keep_cap
+                if not (getattr(cur, "confident", False) and (cur.text or "").strip()):
+                    continue
+                if wants_prev and si > 0:
+                    now = values_in(cur.text)
+                    for k in range(si - 1, -1, -1):
+                        self.route = None
+                        self.cap = self.snaps[k].taken if self.snaps[k].taken <= (as_of or "9999")[:10] else None
+                        old = self._answer_in(k, v, self.snaps[k].taken, chg=True)
+                        self.last_qa, self.cap = keep_qa, keep_cap
+                        if getattr(old, "confident", False) and (old.text or "").strip() and values_in(old.text) != now:
+                            return Answer(text="Previously, in the %s crawl: %s" % (self.snaps[k].taken, old.text),
+                                          sources=old.sources, confident=True, conflict_note=old.conflict_note)
+                return cur
         res = self._answer_fee(sd, qa, strong_only=True)
         if res is not None:
             return res

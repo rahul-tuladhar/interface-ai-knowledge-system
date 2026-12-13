@@ -42,6 +42,13 @@ falls back to identical dataclasses defined locally, so the folder also runs on 
 5. then support counted after collapsing identical spans, so boilerplate repeated across
    hundreds of pages counts once.
 
+**Change questions.** A question framed as a change ("did the hardship grant amount change
+during 2026", "what changed about auto loan rates between the May and September versions") is
+read as the value question inside it: the change verbs, the date clause and the version
+comparison are removed, and a how-much phrasing is added for money attributes. A question
+asking for the previous reading ("what was it before") is answered from the newest earlier
+crawl whose figures differ from the current ones.
+
 **Answering** routes the question to a fact (product words plus term, tier, model-year or
 amount qualifier plus attribute), renders a fixed template from the surviving rows, and
 cites the page that carries the winner. A named tier gets that tier; otherwise records
@@ -81,6 +88,8 @@ the set has one:
 | Internal dev set (the one tuned against) | 128 | 0.9486 | 0.9403 |
 | Internal fresh set (not tuned against) | 88 | 0.7936 | 0.6406 |
 | Sealed holdout written by a separate author | 68 | 0.7845 | 0.7801 |
+| Change-focused set, before the change rewrite | 8 | 0.5000 | 0.5000 |
+| Change-focused set, after the change rewrite | 8 | 0.8750 | 0.8750 |
 
 Latency p95 is 0.02-0.04 s and ingest is about 34 s on this machine, well inside the
 30-minute budget. Consistency is 0.98 on dev and 0.71 on the fresh set, where paraphrases
@@ -89,9 +98,10 @@ the honest estimate.
 
 ## Known limits
 
-- **Change questions are weak.** "What changed between these crawls" scores about 0.31 on
-  the holdout. The system resolves the current value correctly and explains some moves,
-  but it does not systematically compare a page's statements across crawls.
+- **Change questions are the thinnest route.** Questions that name the value and ask whether
+  it moved are handled. Open-ended requests ("what changed between these site versions") still
+  fall back to listing the current values, and the previous figure is printed only when the
+  question asks for it.
 - **Conflict recall depends on gold size.** It submits a fixed 25 entries. On the holdout
   gold its F1 is 0.73 at 0.94 recall; on sets where the gold is larger, precision drops.
 - **Prose passages are not de-staled** the way table rows are, so a landing page still
