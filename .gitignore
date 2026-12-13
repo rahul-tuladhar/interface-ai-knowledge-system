@@ -1,0 +1,17 @@
+# Assignment kit and crawl data stay out of this repository.
+hackathon-knowledge-kit-participant/
+snapshots/
+snapshots_zip/
+*.zip
+Knowledge-Hackathon-Assignment.pdf
+
+# Local eval sets and derived gold (built from the privately shared crawls)
+eval/
+local/
+results/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+.DS_Store
