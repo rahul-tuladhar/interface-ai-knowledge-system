@@ -1785,6 +1785,7 @@ class RulesQA:
         self.cap = as_of[:10] if as_of else None
         try:
             self.route = None
+            self.answered_change = False
             res = self._answer_in(si, question, as_of)
             if as_of and self.route == "table" and si + 1 < len(self.snaps) and self.snaps[si].taken <= as_of[:10]:
                 # versioned rate tables: as_of falls between crawls si and si+1. The next crawl's version of the
@@ -1796,7 +1797,8 @@ class RulesQA:
                 if self.route == "table" and alt.confident and self.last_effs and \
                         all(self.snaps[si].taken < e <= as_of[:10] for e in self.last_effs):
                     return alt
-            elif not as_of and self.route != "table" and (self.last_qa or {}).get("rate_intent") and \
+            elif not as_of and self.route != "table" and not getattr(self, "answered_change", False) and \
+                    (self.last_qa or {}).get("rate_intent") and \
                     re.search(r"\b(was|were|did|used to|had)\b", (self.last_qa or {}).get("raw", "")):
                 # "what was the 25-month special paying?": the product is gone from the latest crawl; the newest
                 # earlier crawl whose rate table answers holds its last listed value (history, not current)
@@ -1880,12 +1882,14 @@ class RulesQA:
                         self.last_qa, self.cap = keep_qa, keep_cap
                         if getattr(old, "confident", False) and (old.text or "").strip() and values_in(old.text) != now:
                             self.route = "change"
+                            self.answered_change = True
                             return Answer(text="Previously, in the %s crawl: %s" % (self.snaps[k].taken, old.text),
                                           sources=old.sources, confident=True, conflict_note=old.conflict_note)
                 if self.route is None:
                     # answered by prose: mark the route so the past-tense history retry in
                     # _answer does not replace a change answer with a "no longer listed" one
                     self.route = "change"
+                self.answered_change = True
                 return cur
         res = self._answer_fee(sd, qa, strong_only=True)
         if res is not None:
