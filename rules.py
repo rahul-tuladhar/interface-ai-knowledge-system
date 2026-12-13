@@ -1879,8 +1879,13 @@ class RulesQA:
                         old = self._answer_in(k, v, self.snaps[k].taken, chg=True)
                         self.last_qa, self.cap = keep_qa, keep_cap
                         if getattr(old, "confident", False) and (old.text or "").strip() and values_in(old.text) != now:
+                            self.route = "change"
                             return Answer(text="Previously, in the %s crawl: %s" % (self.snaps[k].taken, old.text),
                                           sources=old.sources, confident=True, conflict_note=old.conflict_note)
+                if self.route is None:
+                    # answered by prose: mark the route so the past-tense history retry in
+                    # _answer does not replace a change answer with a "no longer listed" one
+                    self.route = "change"
                 return cur
         res = self._answer_fee(sd, qa, strong_only=True)
         if res is not None:
