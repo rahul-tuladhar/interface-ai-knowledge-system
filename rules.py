@@ -1891,6 +1891,16 @@ class RulesQA:
                     self.route = "change"
                 self.answered_change = True
                 return cur
+        if qa["rate_intent"] and qa["prod"]:
+            # "$1,000-minimum 25-month special": a threshold word in the question is not part of
+            # the product name, and a rate table answers this before the fee and note routes,
+            # which would otherwise return "minimum amount required to open"
+            pw = [t for t in qa["prod"] if t not in ("minimum", "min", "maximum", "max")] or qa["prod"]
+            if pw and all(t in sd.row_idf for t in pw):
+                res = self._answer_table(sd, dict(qa, prod=pw))
+                if res is not None and getattr(res, "confident", False):
+                    self.route = "table"
+                    return res
         res = self._answer_fee(sd, qa, strong_only=True)
         if res is not None:
             return res
